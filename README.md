@@ -30,6 +30,10 @@ name `NST_KEY`, value: the key. Then run the workflow once.
 - Goalie starts: Good when GSAx > 0.5, Bad when GSAx < -0.5, Mid otherwise.
 - Strength of schedule is the average points % of opponents, using current
   standings (final standings for past seasons).
+- Box scores (the ▸ beside each played game) come from the NHL and are saved by
+  month in `site/data/<season>/box-YYYY-MM.json`. Each run adds games that
+  finished since the last one (up to 300 a run, newest first, so past seasons
+  fill in over the first few runs).
 - Season length comes from the season: 84 games from 2026-27, 82 before
   (56 in 2020-21).
 - Build notes (what loaded, what failed) appear as annotations on each

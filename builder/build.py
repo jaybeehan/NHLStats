@@ -838,6 +838,190 @@ def socials(names):
     return {"generated": dt.datetime.utcnow().replace(microsecond=0).isoformat() + "Z", "teams": out}
 
 
+# ------------------------------------------------------------- box scores
+#
+# One file per season per month (data/<season>/box-YYYY-MM.json) holding every
+# finished game's box score, so the page loads only the month it needs. Each
+# run copies the published files and downloads just the games not in them yet
+# (three small NHL requests a game), at most BOX_BUDGET games a run, newest
+# first, so the first fill of past seasons spreads over a few runs.
+
+BOX_BUDGET = 300
+
+
+def _d(v):
+    """NHL text fields are either plain strings or {"default": ...}."""
+    if isinstance(v, dict):
+        return v.get("default") or next(iter(v.values()), "")
+    return v or ""
+
+
+def _person(p):
+    if not p:
+        return ""
+    if isinstance(p, str):
+        return p
+    n = _d(p.get("name"))
+    if n:
+        return n
+    first, last = _d(p.get("firstName")), _d(p.get("lastName"))
+    return f"{first[:1]}. {last}".strip(". ") if first else last
+
+
+def _per(pd):
+    pd = pd or {}
+    t, n = pd.get("periodType", "REG"), pd.get("number", 0)
+    if t == "SO":
+        return "SO"
+    if t == "OT":
+        k = n - 3
+        return "OT" if k <= 1 else f"{k}OT"
+    return {1: "1st", 2: "2nd", 3: "3rd"}.get(n, str(n))
+
+
+def box_score(gid):
+    box = fetch_json(NHL + f"gamecenter/{gid}/boxscore")
+    land = fetch_json(NHL + f"gamecenter/{gid}/landing")
+    try:
+        rail = fetch_json(NHL + f"gamecenter/{gid}/right-rail")
+    except Exception:  # noqa: BLE001
+        rail = {}
+    a, h = box.get("awayTeam", {}), box.get("homeTeam", {})
+    out = {"state": box.get("gameState", ""), "a": a.get("abbrev"), "h": h.get("abbrev"),
+           "tot": [a.get("score"), h.get("score"), a.get("sog"), h.get("sog")]}
+
+    # Line score: goals and shots by period.
+    shots = {_per(p.get("periodDescriptor")): (p.get("away"), p.get("home"))
+             for p in rail.get("shotsByPeriod", [])}
+    lines = []
+    for p in (rail.get("linescore") or {}).get("byPeriod", []):
+        k = _per(p.get("periodDescriptor"))
+        s = shots.get(k, (None, None))
+        lines.append([k, p.get("away"), p.get("home"), s[0], s[1]])
+    summary = land.get("summary") or {}
+    if not lines:  # no right-rail: count goals per period instead
+        for p in summary.get("scoring", []):
+            k = _per(p.get("periodDescriptor"))
+            gs = p.get("goals", [])
+            lines.append([k, sum(1 for g in gs if not g.get("isHome")),
+                          sum(1 for g in gs if g.get("isHome")), None, None])
+    out["ls"] = lines
+
+    names = {"faceoffWins": "Faceoffs", "powerPlay": "Power play", "pim": "PIM", "hits": "Hits",
+             "blockedShots": "Blocked shots", "giveaways": "Giveaways", "takeaways": "Takeaways"}
+    out["ts"] = [[names[s["category"]], s.get("awayValue"), s.get("homeValue")]
+                 for s in rail.get("teamGameStats", []) if s.get("category") in names]
+
+    goals = []
+    for p in summary.get("scoring", []):
+        per = _per(p.get("periodDescriptor"))
+        if per == "SO":
+            continue
+        for g in p.get("goals", []):
+            home = bool(g.get("isHome"))
+            code = str(g.get("situationCode") or "")
+            tags = []
+            st = str(g.get("strength") or "").lower()
+            if st in ("pp", "sh"):
+                tags.append(st.upper())
+            if len(code) == 4 and code[0 if home else 3] == "0":
+                tags.append("EN")
+            n = g.get("goalsToDate")
+            who = _person(g) + (f" ({n})" if n else "")
+            assists = ", ".join(_person(x) + (f" ({x['assistsToDate']})" if x.get("assistsToDate") else "")
+                                for x in g.get("assists", []))
+            goals.append([per, g.get("timeInPeriod", ""), _d(g.get("teamAbbrev")) or (out["h"] if home else out["a"]),
+                          who, assists, " ".join(tags), f"{g.get('awayScore')}-{g.get('homeScore')}"])
+    out["goals"] = goals
+
+    so = []
+    for s in summary.get("shootout", []) or []:
+        so.append([_d(s.get("teamAbbrev")), _person(s), str(s.get("result", "")).lower() == "goal"])
+    if so:
+        out["so"] = so
+
+    pens = []
+    for p in summary.get("penalties", []):
+        per = _per(p.get("periodDescriptor"))
+        for x in p.get("penalties", []):
+            who = _person(x.get("committedByPlayer")) or (f"Bench (served by {_person(x.get('servedBy'))})" if x.get("servedBy") else "Bench")
+            desc = str(x.get("descKey") or "").replace("-", " ").strip().capitalize()
+            pens.append([per, x.get("timeInPeriod", ""), _d(x.get("teamAbbrev")), who, desc, x.get("duration")])
+    out["pens"] = pens
+
+    stars = []
+    for s in summary.get("threeStars", []):
+        if s.get("position") == "G" or s.get("savePctg") is not None:
+            line = f"{s['savePctg']:.3f} SV%".lstrip("0") if s.get("savePctg") is not None else ""
+        else:
+            line = f"{s.get('goals', 0)} G, {s.get('assists', 0)} A"
+        stars.append([s.get("star"), _person(s), _d(s.get("teamAbbrev")), line])
+    out["stars"] = stars
+
+    pbg = box.get("playerByGameStats", {})
+    for side, key in (("awayTeam", "a"), ("homeTeam", "h")):
+        t = pbg.get(side, {})
+        sk = []
+        for p in t.get("forwards", []) + t.get("defense", []):
+            sk.append([_person(p), p.get("position"), p.get("goals"), p.get("assists"), p.get("points"),
+                       p.get("plusMinus"), p.get("sog"), p.get("hits"), p.get("blockedShots"),
+                       p.get("pim"), p.get("toi")])
+        gl = []
+        for p in t.get("goalies", []):
+            if not p.get("toi") or p.get("toi") in ("00:00", "0:00"):
+                continue
+            sa, sv = p.get("shotsAgainst"), p.get("saves")
+            if sa is None and "/" in str(p.get("saveShotsAgainst", "")):
+                sv, sa = (int(x) for x in p["saveShotsAgainst"].split("/"))
+            gl.append([_person(p), sa, sv, p.get("savePctg"), p.get("toi"), p.get("decision") or ""])
+        out["sk" + key], out["gl" + key] = sk, gl
+    return out
+
+
+def box_scores(seasons, prev_manifest):
+    """Copy the published box score files and add newly finished games.
+    Returns {season: [months]} for the manifest."""
+    budget, fails, added, months_by = BOX_BUDGET, 0, 0, {}
+    for season in seasons:  # current season first, so new games come first
+        try:
+            with open(os.path.join(season_dir(season), "schedule.json")) as f:
+                sched = json.load(f)
+        except Exception:  # noqa: BLE001
+            continue
+        ix = {c: i for i, c in enumerate(sched["cols"])}
+        finals = [r for r in sched["games"] if r[ix["state"]] in ("OFF", "FINAL")]
+        by_month = {}
+        for r in finals:
+            by_month.setdefault(str(r[ix["date"]])[:7], []).append(r)
+        published = set(next((s.get("box", []) for s in (prev_manifest or {}).get("seasons", [])
+                              if s.get("code") == season), []))
+        kept = []
+        for month in sorted(by_month, reverse=True):
+            prev = load_prev(season, f"box-{month}") if month in published else None
+            games = dict((prev or {}).get("games", {}))
+            for r in sorted(by_month[month], key=lambda r: r[ix["start"]], reverse=True):
+                gid = str(r[ix["id"]])
+                if games.get(gid, {}).get("state") == "OFF":
+                    continue  # official and final: nothing will change
+                if budget <= 0 or fails >= 10:
+                    continue
+                budget -= 1
+                try:
+                    games[gid] = box_score(gid)
+                    added += 1
+                    fails = 0
+                except Exception as e:  # noqa: BLE001
+                    fails += 1
+                    if fails == 10:
+                        note(f"box scores: stopped after 10 failures in a row ({e})", "warning")
+            if games:
+                save(season, f"box-{month}", {"games": games})
+                kept.append(month)
+        months_by[season] = sorted(kept)
+    note(f"box scores: added {added} games" + ("; more next run (download limit reached)" if budget <= 0 else ""))
+    return months_by
+
+
 # -------------------------------------------------------------- persistence
 
 def season_dir(season):
@@ -1059,6 +1243,15 @@ def main():
         note(f"goalie game logs: {len(all_ids)} goalies")
     elif mode == "light":
         pending = refresh_goalies(cur, manifest) or 0
+
+    # Box scores for every finished game, filed by month.
+    try:
+        for season, months in box_scores(seasons, prev_manifest).items():
+            entry = next((x for x in manifest["seasons"] if x["code"] == season), None)
+            if entry is not None:
+                entry["box"] = months
+    except Exception as e:  # noqa: BLE001
+        note(f"box scores failed: {e}", "warning")
 
     # Games still waiting on MoneyPuck: the workflow schedules a follow-up run.
     manifest["goaliePending"] = pending
