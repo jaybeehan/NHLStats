@@ -1359,12 +1359,12 @@ V.schedule = async () => {
     <div class="tile"><div class="k">Played so far</div><div class="v">${f3(s.played)}</div><div class="r">${s.playedRank ? ord(s.playedRank) + " hardest" : ""}</div></div>
     <div class="tile"><div class="k">Remaining</div><div class="v">${f3(s.left)}</div><div class="r">${s.leftRank ? ord(s.leftRank) + ` hardest, ${s.gamesLeft} games` : ""}</div></div>
   </div>`;
-  html += `<p class="lede">Strength of schedule is the average points % of the opponents, using current standings. The Natural Stat Trick numbers are at 5v5: played games show that game, upcoming games show each team's season so far (in grey). Use Columns to pick what you see.</p>`;
+  html += `<p class="lede">Strength of schedule is the average points % of the opponents, using current standings. The Natural Stat Trick numbers are at 5v5: played games show that game, upcoming games show each team's season so far (in grey). Tap ▸ beside a played game for its box score. Use Columns to pick what you see.</p>`;
   html += table({
     id: "sched", rows,
     rowCls: (r, i) => r.n - 1 === nextIdx ? "next" : r.g.live ? "live" : "",
     cols: [
-      { k: "n", l: "#" },
+      { k: "n", l: "#", f: (v, r) => boxCaret(r.g, S.season) + v },
       { k: "date", l: "Date", num: false, v: r => r.g.start, f: (v, r) => dayFmt.format(r.g.dateObj) },
       { k: "time", l: "Time", num: false, nosort: true, f: (v, r) => r.g.final ? "" : timeFmt.format(r.g.dateObj) },
       { k: "opp", l: "Opp", num: false, f: v => teamCell(v) },
@@ -1571,7 +1571,7 @@ V.recent = async () => {
       Object.assign(r, { axg: A.xgfp, hxg: H.xgfp, acf: A.cfp, hcf: H.cfp, ahd: A.hdcfp, hhd: H.hdcfp });
     }
   }
-  let html = `<h2>Recent NHL games</h2><p class="lede">The last three nights and the next night of games across the league. Once tonight's games start, tomorrow's appear too. Played games show that game's 5v5 numbers from Natural Stat Trick (tap the score to open the game); upcoming and live games show each team's season so far. Times are Alberta time.</p>`;
+  let html = `<h2>Recent NHL games</h2><p class="lede">The last three nights and the next night of games across the league. Once tonight's games start, tomorrow's appear too. Played games show that game's 5v5 numbers from Natural Stat Trick (tap ▸ for the box score, or the score to open the game on NST); upcoming and live games show each team's season so far. Times are Alberta time.</p>`;
   const stamp = (scoresAt ? `Scores updated ${timeFmt.format(scoresAt)}.` : `Scores as of the last site update (${timeFmt.format(new Date(S.manifest.generated))}).`)
     + (gamesInPlay() ? " Updating every 30 seconds while games are on." : "");
   setTimeout(autoScores, 0);
@@ -1589,7 +1589,7 @@ V.recent = async () => {
       return c.join(" ");
     },
     cols: [
-      { k: "date", l: "Date", num: false, nosort: true, f: (v, r) => dayFmt.format(dateOnly(r.g.date)) },
+      { k: "date", l: "Date", num: false, nosort: true, f: (v, r) => boxCaret(r.g, cur) + dayFmt.format(dateOnly(r.g.date)) },
       { k: "time", l: "Time", num: false, nosort: true, f: (v, r) => timeFmt.format(r.g.dateObj) },
       { k: "away", l: "Away", num: false, nosort: true, f: (v, r) => teamCell(r.g.away) },
       { k: "home", l: "Home", num: false, nosort: true, f: (v, r) => teamCell(r.g.home) },
@@ -1604,6 +1604,114 @@ V.recent = async () => {
   });
   return html;
 };
+
+// Box scores ---------------------------------------------------------------
+// The build saves every finished game's box score in monthly files
+// (data/<season>/box-YYYY-MM.json). A caret beside a finished game opens it in
+// a row under the game; open ones stay open when the page redraws.
+const openBoxes = new Set();     // "season|gameId"
+const boxFiles = {};             // "season|month" -> promise of the file (or null)
+function boxCaret(g, season) {
+  if (!g || !g.final) return "";
+  const open = openBoxes.has(`${season}|${g.id}`);
+  return `<button type="button" class="box-btn${open ? " open" : ""}" data-box="${g.id}" data-season="${season}" data-date="${esc(g.date)}" aria-expanded="${open}" aria-label="Box score" title="Box score"></button>`;
+}
+function boxFile(season, month) {
+  const key = `${season}|${month}`;
+  if (!(key in boxFiles)) {
+    const entry = S.manifest.seasons.find(s => s.code === season);
+    boxFiles[key] = (entry?.box || []).includes(month)
+      ? getJSON(`data/${season}/box-${month}.json?v=${encodeURIComponent(S.manifest.generated)}`).catch(() => { delete boxFiles[key]; return null; })
+      : Promise.resolve(null);
+  }
+  return boxFiles[key];
+}
+function toggleBox(btn, forceOpen = false) {
+  const tr = btn.closest("tr");
+  const key = `${btn.dataset.season}|${btn.dataset.box}`;
+  const next = tr.nextElementSibling;
+  if (next?.classList.contains("box-row")) {
+    if (forceOpen) return;
+    next.remove(); openBoxes.delete(key);
+    btn.classList.remove("open"); btn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  openBoxes.add(key);
+  btn.classList.add("open"); btn.setAttribute("aria-expanded", "true");
+  const row = document.createElement("tr");
+  row.className = "box-row";
+  const wrap = tr.closest(".tbl-wrap");
+  row.innerHTML = `<td class="l box-cell" colspan="${tr.children.length}"><div class="box-inner" style="width:${Math.max(260, (wrap?.clientWidth || 340) - 2)}px"><p class="tag">Loading box score...</p></div></td>`;
+  tr.after(row);
+  const inner = row.querySelector(".box-inner");
+  const season = Number(btn.dataset.season), id = btn.dataset.box;
+  boxFile(season, btn.dataset.date.slice(0, 7)).then(file => {
+    const b = file?.games?.[id];
+    const g = games(season).find(x => String(x.id) === id);
+    inner.innerHTML = b ? boxHTML(b, g) : `<p class="tag">No box score for this game yet. New games are added when the site updates (about every half hour).</p>${g ? `<p><a href="https://www.nhl.com/gamecenter/${id}" target="_blank" rel="noopener">NHL.com game page</a></p>` : ""}`;
+  });
+}
+function restoreBoxes() {
+  for (const btn of document.querySelectorAll("#view .box-btn.open")) toggleBox(btn, true);
+}
+document.addEventListener("click", e => {
+  const btn = e.target.closest(".box-btn");
+  if (!btn) return;
+  e.stopPropagation();
+  toggleBox(btn);
+});
+
+function boxHTML(b, g) {
+  const A = b.a, H = b.h;
+  const end = g?.ended && g.ended !== "REG" ? ` (${g.ended})` : "";
+  const val = v => v == null ? "" : esc(v);
+  let html = `<div class="box">`;
+  html += `<div class="box-head"><strong>Final${esc(end)}: ${esc(A)} ${val(b.tot[0])} - ${esc(H)} ${val(b.tot[1])}</strong> <a href="https://www.nhl.com/gamecenter/${g?.id ?? ""}" target="_blank" rel="noopener">NHL.com</a></div>`;
+  // Line score
+  const per = b.ls || [];
+  if (per.length) {
+    const shotsKnown = per.some(p => p[3] != null);
+    const head = `<tr><th class="l"></th>${per.map(p => `<th>${esc(p[0])}</th>`).join("")}<th>T</th>${shotsKnown ? "" : ""}</tr>`;
+    const row = (code, gi, si, tot) => `<tr><td class="l">${teamCell(code)}</td>${per.map(p => `<td>${val(p[gi])}</td>`).join("")}<td><strong>${val(tot)}</strong></td></tr>`;
+    html += `<div class="box-sec"><h5>Goals</h5><table class="data mini"><thead>${head}</thead><tbody>${row(A, 1, 3, b.tot[0])}${row(H, 2, 4, b.tot[1])}</tbody></table></div>`;
+    if (shotsKnown) {
+      const sp = per.filter(p => p[0] !== "SO");
+      const sh = `<tr><th class="l"></th>${sp.map(p => `<th>${esc(p[0])}</th>`).join("")}<th>T</th></tr>`;
+      const sr = (code, i, tot) => `<tr><td class="l">${teamCell(code)}</td>${sp.map(p => `<td>${val(p[i])}</td>`).join("")}<td><strong>${val(tot)}</strong></td></tr>`;
+      html += `<div class="box-sec"><h5>Shots</h5><table class="data mini"><thead>${sh}</thead><tbody>${sr(A, 3, b.tot[2])}${sr(H, 4, b.tot[3])}</tbody></table></div>`;
+    }
+  }
+  // Team stats
+  const ts = [["Shots", b.tot[2], b.tot[3]], ...(b.ts || [])];
+  html += `<div class="box-sec"><h5>Team stats</h5><table class="data mini ts"><thead><tr><th>${teamCell(A)}</th><th class="c"></th><th>${teamCell(H)}</th></tr></thead><tbody>${ts.map(([l, a, h]) => `<tr><td>${val(a)}</td><td class="c tag">${esc(l)}</td><td>${val(h)}</td></tr>`).join("")}</tbody></table></div>`;
+  // Scoring summary
+  html += `<div class="box-sec"><h5>Scoring</h5>`;
+  if (!b.goals?.length) html += `<p class="tag">No goals.</p>`;
+  let lastP = null;
+  for (const [p, t, code, who, ast, tag, score] of b.goals || []) {
+    if (p !== lastP) { html += `<div class="box-per">${esc(p)}</div>`; lastP = p; }
+    html += `<div class="box-goal"><span class="tag">${esc(t)}</span> <span class="box-logo">${teamLogo(code)}</span><span><strong>${esc(who)}</strong>${tag ? ` <span class="chip">${esc(tag)}</span>` : ""}<br><span class="tag">${ast ? esc(ast) : "Unassisted"}</span></span><span class="box-score">${esc(score)}</span></div>`;
+  }
+  if (b.so?.length) {
+    html += `<div class="box-per">Shootout</div>`;
+    html += b.so.map(([code, who, scored]) => `<div class="box-goal"><span class="box-logo">${teamLogo(code)}</span><span>${esc(who)}</span><span class="${scored ? "pos" : "tag"}">${scored ? "Goal" : "No goal"}</span></div>`).join("");
+  }
+  html += `</div>`;
+  if (b.stars?.length) html += `<div class="box-sec"><h5>Three stars</h5>${b.stars.map(([n, who, code, line]) => `<div class="box-goal"><span class="tag">${"★".repeat(n || 1)}</span><span class="box-logo">${teamLogo(code)}</span><span><strong>${esc(who)}</strong> <span class="tag">${esc(line)}</span></span></div>`).join("")}</div>`;
+  if (b.pens?.length) html += `<details class="box-sec"><summary>Penalties (${b.pens.length})</summary>${b.pens.map(([p, t, code, who, desc, min]) => `<div class="box-goal"><span class="tag">${esc(p)} ${esc(t)}</span><span class="box-logo">${teamLogo(code)}</span><span>${esc(who)}<br><span class="tag">${esc(desc)}${min ? `, ${min} min` : ""}</span></span></div>`).join("")}</details>`;
+  // Players
+  for (const [code, sk, gl] of [[A, b.ska, b.gla], [H, b.skh, b.glh]]) {
+    if (!sk?.length && !gl?.length) continue;
+    html += `<details class="box-sec"><summary>${teamLogo(code)} ${esc(team(code).nick)} players</summary>`;
+    const pm = v => v == null ? "" : v > 0 ? `+${v}` : String(v);
+    html += `<div class="box-scroll"><table class="data mini"><thead><tr><th class="l">Skater</th><th>G</th><th>A</th><th>P</th><th>+/-</th><th>SOG</th><th>Hits</th><th>Blk</th><th>PIM</th><th>TOI</th></tr></thead><tbody>${(sk || []).map(p =>
+      `<tr><td class="l">${esc(p[0])} <span class="tag">${esc(p[1])}</span></td><td>${val(p[2])}</td><td>${val(p[3])}</td><td>${p[4] ? `<strong>${p[4]}</strong>` : val(p[4])}</td><td class="${signCls(p[5])}">${pm(p[5])}</td><td>${val(p[6])}</td><td>${val(p[7])}</td><td>${val(p[8])}</td><td>${val(p[9])}</td><td>${val(p[10])}</td></tr>`).join("")}</tbody></table></div>`;
+    if (gl?.length) html += `<div class="box-scroll"><table class="data mini"><thead><tr><th class="l">Goalie</th><th>SA</th><th>Saves</th><th>SV%</th><th>TOI</th><th>Dec</th></tr></thead><tbody>${gl.map(p =>
+      `<tr><td class="l">${esc(p[0])}</td><td>${val(p[1])}</td><td>${val(p[2])}</td><td>${f3(p[3])}</td><td>${val(p[4])}</td><td>${p[5] === "O" ? "OTL" : val(p[5])}</td></tr>`).join("")}</tbody></table></div>`;
+    html += `</details>`;
+  }
+  return html + `</div>`;
+}
 
 // Game log -----------------------------------------------------------------
 function teamLog(season, code) {
@@ -1639,7 +1747,7 @@ V.gamelog = async () => {
   await Promise.all(["schedule", "teamgames"].map(f => load(S.season, f)));
   const log = teamLog(S.season, S.team);
   const t = team(S.team);
-  let html = `<h2>${esc(t.nick)} game log</h2><p class="lede">Every regular-season game from Natural Stat Trick. GF to xG% are all situations; the 5v5 columns are even strength without empty nets. The rolling column covers the last 5 games at 5v5. Tap a result to open NST's game page.</p>`;
+  let html = `<h2>${esc(t.nick)} game log</h2><p class="lede">Every regular-season game from Natural Stat Trick. GF to xG% are all situations; the 5v5 columns are even strength without empty nets. The rolling column covers the last 5 games at 5v5. Tap ▸ for the box score, or a result to open NST's game page.</p>`;
   if (!S.manifest.nst) html += natNote();
   if (!log.length) return html + `<p class="empty">No games yet.</p>`;
   html += lineChart([
@@ -1659,7 +1767,7 @@ V.gamelog = async () => {
   html += table({
     id: "gamelog", rows: [...rows, total], rowCls: r => r.total ? "total" : "",
     cols: [
-      { k: "date", l: "Date", num: false, nosort: true, f: (v, r) => r.total ? "Season" : dayFmt.format(dateOnly(v)) },
+      { k: "date", l: "Date", num: false, nosort: true, f: (v, r) => r.total ? "Season" : boxCaret(r.g, S.season) + dayFmt.format(dateOnly(v)) },
       { k: "opp", l: "Opp", num: false, nosort: true, f: (v, r) => r.total ? "" : `${r.ha === "A" ? "at " : ""}${teamCell(v)}` },
       { k: "res", l: "Result", num: false, nosort: true, f: (v, r) => r.total ? esc(v) : `<a href="${nstGameUrl(S.season, r.g.id)}" target="_blank" rel="noopener">${esc(v)}</a>`, cls: v => /^W/.test(v) ? "pos" : /^(L|OTL)/.test(v) ? "neg" : "" },
       { k: "gf", l: "GF", nosort: true, f: f0 }, { k: "ga", l: "GA", nosort: true, f: f0 },
@@ -3015,6 +3123,7 @@ async function render() {
   }
   if (token !== renderToken) return;
   $("#view").innerHTML = subTabs() + html;
+  restoreBoxes();
   const cur = document.querySelector(".tabs a[aria-current]");
   if (cur) cur.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
