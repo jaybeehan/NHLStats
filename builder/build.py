@@ -935,7 +935,12 @@ def box_score(gid):
     out["goals"] = goals
 
     so = []
-    for s in summary.get("shootout", []) or []:
+    shoot = summary.get("shootout") or []
+    if isinstance(shoot, dict):  # {"events": [...], ...}
+        shoot = shoot.get("events") or []
+    for s in shoot:
+        if not isinstance(s, dict):
+            continue
         so.append([_d(s.get("teamAbbrev")), _person(s), str(s.get("result", "")).lower() == "goal"])
     if so:
         out["so"] = so
@@ -981,7 +986,7 @@ def box_score(gid):
 def box_scores(seasons, prev_manifest):
     """Copy the published box score files and add newly finished games.
     Returns {season: [months]} for the manifest."""
-    budget, fails, added, months_by = BOX_BUDGET, 0, 0, {}
+    budget, fails, added, months_by, failed = BOX_BUDGET, 0, 0, {}, []
     for season in seasons:  # current season first, so new games come first
         try:
             with open(os.path.join(season_dir(season), "schedule.json")) as f:
@@ -1003,8 +1008,8 @@ def box_scores(seasons, prev_manifest):
                 gid = str(r[ix["id"]])
                 if games.get(gid, {}).get("state") == "OFF":
                     continue  # official and final: nothing will change
-                if budget <= 0 or fails >= 10:
-                    continue
+                if budget <= 0 or (fails >= 10 and not added):
+                    continue  # out of budget, or the NHL looks down
                 budget -= 1
                 try:
                     games[gid] = box_score(gid)
@@ -1012,13 +1017,14 @@ def box_scores(seasons, prev_manifest):
                     fails = 0
                 except Exception as e:  # noqa: BLE001
                     fails += 1
-                    if fails == 10:
-                        note(f"box scores: stopped after 10 failures in a row ({e})", "warning")
+                    failed.append(f"{gid} ({e})")
             if games:
                 save(season, f"box-{month}", {"games": games})
                 kept.append(month)
         months_by[season] = sorted(kept)
     note(f"box scores: added {added} games" + ("; more next run (download limit reached)" if budget <= 0 else ""))
+    if failed:
+        note(f"box scores: {len(failed)} games failed, retried next run: " + "; ".join(failed[:5]), "warning")
     return months_by
 
 
