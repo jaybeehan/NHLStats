@@ -2708,13 +2708,21 @@ function sbGame(ev, k) {
   return sbA(sbUrl(k, ev), `sb-card${st.state === "in" ? " live" : ""}`, `<div class="sb-status">${st.state === "in" ? `<span class="chip live">Live</span> ` : ""}${esc(status)}</div>${line(a)}${line(h)}${note ? `<div class="sb-note">${esc(note)}</div>` : ""}`);
 }
 
-function sbF1(ev) {
+// ESPN keeps a finished weekend in its feed for a few days. Then this shows
+// that weekend's race result and the next Grand Prix (from the season list).
+function sbF1(ev, season = []) {
   const today = localISO(new Date()), yest = localISO(new Date(Date.now() - 864e5));
   const sessions = (ev.competitions || []).slice().sort((x, y) => x.date.localeCompare(y.date));
   const recent = sessions.filter(c => { const d = localISO(new Date(c.date)); return d === today || d === yest; });
-  const show = recent.length ? recent : sessions.filter(c => c.status?.type?.state !== "post").slice(0, 2);
+  const ahead = sessions.filter(c => c.status?.type?.state !== "post").slice(0, 2);
+  const over = !recent.length && !ahead.length;
+  const show = recent.length ? recent : over ? sessions.filter(c => c.type?.abbreviation === "Race").slice(-1) : ahead;
   let html = `<p class="lede"><b>${esc(ev.name || "")}</b>${ev.circuit?.fullName ? ` · ${esc(ev.circuit.fullName)}` : ""}</p>`;
-  if (!recent.length) html += `<p class="tag">No sessions yesterday or today. Next up:</p>`;
+  if (over) {
+    const nx = season.find(e => e.id !== ev.id && e.date > ev.date && !/CANCEL|POSTPONE/.test(e.status?.type?.name || "") && e.status?.type?.state !== "post");
+    const first = nx && (nx.competitions || []).slice().sort((x, y) => x.date.localeCompare(y.date))[0];
+    html += `<p class="tag">This weekend is over. ${nx ? `Next up: <b>${esc(f1RaceName(nx.name))}</b>${nx.circuit?.address?.city ? ` (${esc(nx.circuit.address.city)})` : ""}${first ? `, starting ${esc(dayFmt.format(new Date(first.date)))}` : ""}.` : "That was the last race of the season."}</p>`;
+  } else if (!recent.length) html += `<p class="tag">No sessions yesterday or today. Next up:</p>`;
   html += `<div class="sb-grid">` + show.map(c => {
     const st = c.status?.type || {}, when = new Date(c.date);
     const name = { FP1: "Practice 1", FP2: "Practice 2", FP3: "Practice 3", Qual: "Qualifying", Race: "Race", SS: "Sprint shootout", Sprint: "Sprint" }[c.type?.abbreviation] || c.type?.abbreviation || "Session";
@@ -2853,7 +2861,7 @@ function f1TeamLogo(name, year = new Date().getFullYear()) {
 const F1_SPONSORS = ["Qatar Airways", "Heineken", "Aramco", "Gulf Air", "STC", "Crypto.com", "Lenovo", "MSC Cruises", "Pirelli",
   "Moët & Chandon", "AWS", "Tag Heuer", "TAG Heuer", "Singapore Airlines", "Etihad Airways", "Rolex", "Louis Vuitton", "Formula 1"];
 const f1RaceName = n => { let s = String(n || ""); for (const sp of F1_SPONSORS) if (s.startsWith(sp + " ")) s = s.slice(sp.length + 1); return s; };
-async function f1Season(year) {
+async function f1SeasonEvents(year) {
   const url = `https://site.api.espn.com/apis/site/v2/sports/racing/f1/scoreboard?dates=${year}`;
   if (!SB.st[url] || !SB.stAt[url] || Date.now() - SB.stAt[url] > 10 * 60e3) {
     try {
@@ -2862,7 +2870,10 @@ async function f1Season(year) {
       SB.st[url] = await r.json(); SB.stAt[url] = Date.now();
     } catch (e) { /* keep whatever we had */ }
   }
-  const evs = (SB.st[url]?.events || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+  return (SB.st[url]?.events || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+}
+async function f1Season(year) {
+  const evs = await f1SeasonEvents(year);
   let html = `<h3 class="sb-st-head">${esc(year)} season</h3>`;
   if (!evs.length) return html + `<p class="empty">Couldn't load the season schedule just now.</p>`;
   let rd = 0, nextSeen = false;
@@ -2984,7 +2995,12 @@ V.scoreboard = async () => {
   for (const [k, label] of SB_LEAGUES.filter(l => keys.includes(l[0]))) {
     const evs = SB.data[k] || [];
     html += `<h3>${esc(label)}</h3>`;
-    if (k === "f1") { html += evs.length ? evs.map(sbF1).join("") : `<p class="empty">No race weekend on right now.</p>`; continue; }
+    if (k === "f1") {
+      const y = evs[0] ? new Date(evs[0].date).getFullYear() : new Date().getFullYear();
+      const season = evs.length ? [...await f1SeasonEvents(y), ...(new Date().getMonth() === 11 ? await f1SeasonEvents(y + 1) : [])] : [];
+      html += evs.length ? evs.map(e => sbF1(e, season)).join("") : `<p class="empty">No race weekend on right now.</p>`;
+      continue;
+    }
     if (k === "pga") { html += evs.length ? evs.map(sbPGA).join("") : `<p class="empty">No tournament this week.</p>`; continue; }
     if (k === "nfl") {
       const wk = evs.find(e => e.week?.number)?.week?.number ?? SB.nflWeek;
