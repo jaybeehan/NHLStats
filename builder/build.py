@@ -870,14 +870,14 @@ def pga_winners():
          + (f"; none yet for {', '.join(missing)}" if missing else ""), "warning" if missing else "notice")
     out = {"winners": winners}
     try:
-        out["standings"] = pga_standings()
+        out["standings"], out["names"] = pga_standings()
     except Exception as e:  # noqa: BLE001
         note(f"PGA season standings: {e}", "warning")
         if SITE_URL:
             try:
-                old = fetch_json(f"{SITE_URL}/data/pga.json").get("standings")
-                if old:
-                    out["standings"] = old
+                old = fetch_json(f"{SITE_URL}/data/pga.json")
+                if old.get("standings"):
+                    out["standings"], out["names"] = old["standings"], old.get("names", {})
             except Exception:  # noqa: BLE001
                 pass
     return out
@@ -901,48 +901,73 @@ def pga_shape(n, depth=0):
 
 
 def pga_standings():
-    """The FedEx Cup season standings from ESPN: every player with the stats
-    ESPN gives (points, events, wins, top 10s, earnings and so on), kept as
-    ESPN labels them so the page can show whatever columns there are."""
-    yr = dt.datetime.utcnow().year
-    base = "https://site.api.espn.com/apis/v2/sports/golf/pga/standings"
-    web = "https://site.web.api.espn.com/apis/v2/sports/golf/pga/standings"
-    urls = [base, f"{base}?season={yr}", f"{web}?season={yr}&type=0", f"{base}?level=0", f"{base}?season={yr + 1}"]
-    errs = []
-    for url in urls:
+    """The FedEx Cup season standings. ESPN's usual standings feed is empty for
+    golf, so this uses its core API: the season's standings list, then the
+    FedEx Cup table, whose players come as links. Player names and flags are
+    kept from the published copy, so only new names are looked up."""
+    core = "https://sports.core.api.espn.com/v2/sports/golf/leagues/pga"
+    https = lambda u: u.replace("http://", "https://", 1)
+    prev_names = {}
+    if SITE_URL:
         try:
-            j = fetch_json(url)
+            prev_names = fetch_json(f"{SITE_URL}/data/pga.json").get("names", {})
+        except Exception:  # noqa: BLE001
+            prev_names = {}
+    yr = dt.datetime.utcnow().year
+    errs = []
+    for season in (yr, yr - 1):
+        url = f"{core}/seasons/{season}/types/2/standings"
+        try:
+            lst = fetch_json(url)
         except Exception as e:  # noqa: BLE001
-            errs.append(str(e))
+            errs.append(f"{season}: {e}")
             continue
-        groups, stack = [], [j]
-        while stack:
-            n = stack.pop()
-            if isinstance(n, dict):
-                if (n.get("standings") or {}).get("entries"):
-                    groups.append(n)
-                stack.extend(n.get("children") or [])
-        if not groups:
-            errs.append(f"{url.split('/', 3)[3]}: no entries; shape {pga_shape(j)}")
+        tables = []
+        for it in lst.get("items") or []:
+            ref = it.get("$ref") if isinstance(it, dict) else None
+            try:
+                t = fetch_json(https(ref)) if ref else it
+            except Exception as e:  # noqa: BLE001
+                errs.append(f"{season} table: {e}")
+                continue
+            tables.append(t)
+        tables = [t for t in tables if t.get("standings")]
+        if not tables:
+            errs.append(f"{season}: no tables; list shape {pga_shape(lst)}")
             continue
-        g = max(groups, key=lambda x: len(x["standings"]["entries"]))
-        rows, cols = [], {}
-        for e in g["standings"]["entries"]:
-            a = e.get("athlete") or e.get("team") or {}
+        fed = next((t for t in tables if "fedex" in (t.get("name") or "").lower()), None) \
+            or max(tables, key=lambda t: len(t["standings"]))
+        entries = fed["standings"]
+        names, looked, cols, rows = dict(prev_names), 0, {}, []
+        for e in entries:
+            ref = (e.get("athlete") or {}).get("$ref", "")
+            m = re.search(r"/athletes/(\d+)", ref)
+            aid = m.group(1) if m else ""
+            if aid and aid not in names and looked < 250:
+                try:
+                    a = fetch_json(https(ref))
+                    names[aid] = {"name": a.get("displayName", ""), "flag": (a.get("flag") or {}).get("href", "")}
+                except Exception:  # noqa: BLE001
+                    pass
+                looked += 1
             stats = {}
-            for st in e.get("stats") or []:
-                nm = st.get("name") or st.get("type")
-                if not nm:
-                    continue
-                cols.setdefault(nm, {"name": nm, "abbr": st.get("abbreviation") or st.get("shortDisplayName") or nm,
-                                     "label": st.get("displayName") or st.get("description") or nm})
-                stats[nm] = [st.get("value"), st.get("displayValue")]
-            rows.append({"name": a.get("displayName", ""), "flag": (a.get("flag") or {}).get("href", ""), "s": stats})
-        season = (j.get("seasons") or [{}])[0].get("year") or (g.get("season") or {}).get("year")
-        note(f"PGA season standings: {len(rows)} players, {g.get('name', '')}; stats {', '.join(cols)}")
-        return {"name": g.get("name") or j.get("name") or "", "season": season, "cols": list(cols.values()), "rows": rows}
+            for rec in e.get("records") or [{"stats": e.get("stats") or []}]:
+                for st in rec.get("stats") or []:
+                    nm = st.get("name") or st.get("type")
+                    if not nm or nm in stats:
+                        continue
+                    cols.setdefault(nm, {"name": nm, "abbr": st.get("abbreviation") or st.get("shortDisplayName") or nm,
+                                         "label": st.get("displayName") or st.get("description") or nm})
+                    stats[nm] = [st.get("value"), st.get("displayValue")]
+            who = names.get(aid, {})
+            rows.append({"name": who.get("name") or f"Player {aid}", "flag": who.get("flag", ""), "s": stats})
+        if not rows:
+            errs.append(f"{season}: empty table; shape {pga_shape(fed)}")
+            continue
+        note(f"PGA season standings {season}: {len(rows)} players from {fed.get('name', '?')}, {looked} names looked up; "
+             f"stats {', '.join(cols) or 'none'}" + ("" if cols else f"; entry shape {pga_shape(entries[0])}"))
+        return {"name": fed.get("name") or "", "season": season, "cols": list(cols.values()), "rows": rows}, names
     raise RuntimeError("; ".join(errs) or "nothing found")
-
 
 REDDIT_PER_RUN = 8   # Reddit limits anonymous readers; refresh a few teams per run
 
