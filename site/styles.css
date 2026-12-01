@@ -482,15 +482,28 @@ a.sb-link:focus-visible { outline: 2px solid var(--accent, currentColor); outlin
 .sb-golf td .sb-logo { width: 16px; height: 16px; vertical-align: -3px; }
 .sb-golf tr.lead td { font-weight: 700; }
 .sb-card.golf { grid-column: 1 / -1; max-width: 560px; }
-.pga-season table.data { min-width: 420px; }
+.pga-season table.data { min-width: 560px; }
 .pga-season table.data td:first-child { white-space: normal; }
 .pga-season table.data tr.done td { color: var(--muted); }
 .pga-season table.data tr.done td .pga-win { color: var(--ink); }
 .pga-win { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .sb-golf th { white-space: nowrap; }
-.sb-st.pga-season { max-width: 720px; }
-.pga-season table.data th:first-child { width: 55%; }
-.pga-season table.data th:nth-child(2) { width: 30%; }
+.sb-st.pga-season { max-width: 900px; }
+.pga-season table.data th:first-child { width: 44%; }
+.pga-season table.data th:nth-child(2) { width: 20%; }
+.pga-season table.data td:last-child { overflow: hidden; text-overflow: ellipsis; }
+.pga-season table.data tr.cancelled td:first-child { text-decoration: line-through; }
+.pga-win { max-width: 100%; }
+.pga-win > span.tag { flex: none; }
+@media (min-width: 761px) { .pga-narrow { display: none; } }
+@media (max-width: 760px) {
+  /* phone: the dates move under the tournament name */
+  .pga-season table.data { min-width: 0; }
+  .pga-season table.data th:first-child { width: 52%; }
+  .pga-season table.data th:nth-child(2), .pga-season table.data td:nth-child(2) { display: none; }
+}
+.sb-st.pga-st { max-width: 900px; }
+.pga-st table.data th:first-child { width: 220px; }
 
 /* ------------------------------------------------------------ glance board */
 .gl { --gw: var(--good); --gl: var(--bad); --go: #C9A66B; --gf: color-mix(in srgb, var(--muted) 45%, transparent);

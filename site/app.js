@@ -2770,6 +2770,27 @@ function sbPGA(ev) {
   html += `<div class="sb-grid">${sbA("https://www.pgatour.com/leaderboard", `sb-card wide golf${live ? " live" : ""}`, `<div class="sb-status">${live ? `<span class="chip live">Live</span> ` : ""}<b>Leaderboard</b> · ${esc(status)}</div>${body}`)}</div>`;
   return html;
 }
+// The FedEx Cup standings, which the builder saves from ESPN with whatever
+// stats ESPN gives; the table shows them all, top 50 unless asked for more.
+function pgaStandings() {
+  const st = SB.pga?.standings;
+  let html = `<h3 class="sb-st-head">${esc(st?.season || new Date().getFullYear())} FedEx Cup standings</h3>`;
+  if (!st?.rows?.length) return html + `<p class="empty">The season standings aren't available yet.</p>`;
+  const rankCol = st.cols.find(c => /^rank$|^position$|^pos$/i.test(c.name));
+  const ptsCol = st.cols.find(c => /point/i.test(c.name));
+  const num = (r, n) => { const v = r.s[n]; if (!v) return null; return v[0] ?? (isNaN(parseFloat(v[1])) ? null : parseFloat(String(v[1]).replace(/[$,]/g, ""))); };
+  const rows = st.rows.map((r, i) => ({ ...r, pos: rankCol ? num(r, rankCol.name) ?? i + 1 : i + 1 }));
+  const all = ui("pga-st-all", false);
+  const cols = [
+    { k: "name", l: "Player", num: false, v: r => r.pos,
+      f: (v, r) => `<span class="teamcell"><span class="sb-pos">${esc(r.pos)}</span>${r.flag ? `<img class="sb-logo" src="${esc(r.flag)}" alt="" loading="lazy">` : ""}${esc(r.name)}</span>` },
+    ...st.cols.filter(c => c !== rankCol).map(c => ({ k: `s-${c.name}`, l: c.abbr, title: c.label, v: r => num(r, c.name), f: (v, r) => esc(r.s[c.name]?.[1] ?? "") })),
+  ];
+  html += `<p class="tag">${esc(st.name || "")}${st.name ? ". " : ""}Updated with the site's data, about once an hour.</p>`;
+  html += `<div class="sb-st pga-st" style="--n:${cols.length - 1}">` + table({ id: "pga-standings", rows, cols, sort: { k: "name", dir: "asc" }, limit: all ? 0 : 50 }) + `</div>`;
+  if (rows.length > 50) html += `<p><button type="button" class="btn" data-ui="pga-st-all" data-val="${all ? "" : "1"}">${all ? "Show top 50" : `Show all ${rows.length}`}</button></p>`;
+  return html;
+}
 // The PGA Tour season schedule, from the calendar in ESPN's scoreboard feed.
 function pgaSeason() {
   const cal = (SB.cal.pga || []).slice().sort((a, b) => a.startDate.localeCompare(b.startDate));
@@ -2785,17 +2806,22 @@ function pgaSeason() {
     r.done = !r.now && now >= r.f.getTime() + 864e5;
     r.next = !r.now && !r.done && !nextSeen && !rows.some(x => x.now) && (nextSeen = true);
   });
+  // Cancelled: ESPN says so, or (once the winners have loaded) a tournament
+  // that ended over a week ago still has no winner.
+  const win = SB.pgaWin || {}, haveWin = Object.keys(win).length > 0;
+  rows.forEach(r => { r.cancelled = r.done && (win[r.e.id]?.cancelled || (haveWin && !win[r.e.id] && now > r.f.getTime() + 8 * 864e5)); });
   const left = rows.filter(r => !r.done).length;
   html += `<p class="tag">${left ? `${left} event${left === 1 ? "" : "s"} left, counting this week's.` : "Season complete."} Tap the leaderboard for live scoring on PGATOUR.com.</p>`;
   const day = d => new Intl.DateTimeFormat("en-CA", { month: "short", day: "numeric", timeZone: "UTC" }).format(d);
   html += `<div class="sb-st pga-season">` + table({
     id: `pga-season-${year}`, rows,
-    rowCls: r => r.now || r.next ? "hl" : r.done ? "done" : "",
+    rowCls: r => r.now || r.next ? "hl" : r.cancelled ? "done cancelled" : r.done ? "done" : "",
     cols: [
-      { k: "t", l: "Tournament", num: false, nosort: true, v: r => r.e.label, f: v => esc(v) },
+      { k: "t", l: "Tournament", num: false, nosort: true, v: r => r.e.label, f: (v, r) => `${esc(v)}<div class="tag pga-narrow">${esc(day(r.s))} to ${esc(day(r.f))}</div>` },
       { k: "d", l: "Dates", num: false, nosort: true, v: r => r.e.startDate, f: (v, r) => `${esc(day(r.s))} to ${esc(day(r.f))}` },
       { k: "s", l: "Winner", num: false, nosort: true, v: r => "", f: (v, r) => {
         if (r.now) return `<span class="chip live">This week</span>`;
+        if (r.cancelled) return `<span class="tag">Cancelled</span>`;
         if (r.done) {
           const w = SB.pgaWin?.[r.e.id];
           return w ? `<span class="pga-win">${w.flag ? `<img class="sb-logo" src="${esc(w.flag)}" alt="" loading="lazy">` : ""}${esc(w.name)}${w.score ? ` <span class="tag">${esc(w.score)}</span>` : ""}</span>` : `<span class="tag">Done</span>`;
@@ -2816,7 +2842,7 @@ const SB_GROUPS = {
   nba: [["conference", "Conference"], ["division", "Division"]],
   mlb: [["division", "Division"], ["league", "League"]],
   f1: [["drivers", "Drivers"], ["constructors", "Constructors"]],
-  pga: [["schedule", "Schedule"]],
+  pga: [["schedule", "Schedule"], ["standings", "FedEx Cup"]],
 };
 async function loadStandings(k, group) {
   const path = SB_LEAGUES.find(l => l[0] === k)[2];
@@ -3019,11 +3045,12 @@ V.scoreboard = async () => {
   }
   if (lg === "pga") {
     // Winners come from the site's own data (the builder asks ESPN once per tournament).
-    if (!SB.pgaWin && S.manifest?.pga) {
-      try { SB.pgaWin = (await getJSON(`data/pga.json?v=${encodeURIComponent(S.manifest.generated)}`)).winners || {}; }
-      catch (e) { SB.pgaWin = null; }
+    if (!SB.pga && S.manifest?.pga) {
+      try { SB.pga = await getJSON(`data/pga.json?v=${encodeURIComponent(S.manifest.generated)}`); SB.pgaWin = SB.pga.winners || {}; }
+      catch (e) { SB.pga = null; }
     }
-    html += pgaSeason();
+    html += `<div class="controls">${seg("sb-group-pga", SB_GROUPS.pga, group)}</div>`;
+    html += group === "standings" ? pgaStandings() : pgaSeason();
   }
   else if (lg !== "all") {
     const year = stData?.seasons?.[0]?.year, label = SB_LEAGUES.find(l => l[0] === lg)[1];

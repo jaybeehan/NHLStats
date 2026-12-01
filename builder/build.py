@@ -806,6 +806,8 @@ def pga_winner(ev):
     else the one ESPN lists first (a playoff winner is listed first too)."""
     comp = (ev.get("competitions") or [{}])[0]
     st = ((comp.get("status") or ev.get("status") or {}).get("type") or {})
+    if re.search(r"CANCEL|POSTPONE", st.get("name") or "") or re.search(r"cancel|postpone", (st.get("description") or "").lower()):
+        return {"cancelled": True}
     if st.get("state") != "post":
         return None
     cs = comp.get("competitors") or []
@@ -843,7 +845,7 @@ def pga_winners():
             continue
         if not eid or eid in winners or now < end + dt.timedelta(hours=20):
             continue
-        w = None
+        w, seen = None, ""
         # Ask for the event itself; failing that, the scoreboard for its last day.
         for url in (f"{ESPN_PGA}?event={eid}", f"{ESPN_PGA}?dates={end:%Y%m%d}"):
             try:
@@ -851,6 +853,10 @@ def pga_winners():
             except Exception:  # noqa: BLE001
                 continue
             ev = next((x for x in evs if str(x.get("id")) == eid), None)
+            if ev:
+                c0 = (ev.get("competitions") or [{}])[0]
+                t = ((c0.get("status") or ev.get("status") or {}).get("type") or {})
+                seen = f"{t.get('name')}, {len(c0.get('competitors') or [])} players"
             if ev and (w := pga_winner(ev)):
                 break
             time.sleep(0.3)
@@ -858,11 +864,65 @@ def pga_winners():
             winners[eid] = w
             found += 1
         else:
-            missing.append(e.get("label", eid))
+            missing.append(f"{e.get('label', eid)} ({seen or 'not in feed'})")
         time.sleep(0.3)
     note(f"PGA winners: {found} new, {len(winners)} in all"
          + (f"; none yet for {', '.join(missing)}" if missing else ""), "warning" if missing else "notice")
-    return {"winners": winners}
+    out = {"winners": winners}
+    try:
+        out["standings"] = pga_standings()
+    except Exception as e:  # noqa: BLE001
+        note(f"PGA season standings: {e}", "warning")
+        if SITE_URL:
+            try:
+                old = fetch_json(f"{SITE_URL}/data/pga.json").get("standings")
+                if old:
+                    out["standings"] = old
+            except Exception:  # noqa: BLE001
+                pass
+    return out
+
+
+def pga_standings():
+    """The FedEx Cup season standings from ESPN: every player with the stats
+    ESPN gives (points, events, wins, top 10s, earnings and so on), kept as
+    ESPN labels them so the page can show whatever columns there are."""
+    urls = ["https://site.api.espn.com/apis/v2/sports/golf/pga/standings",
+            "https://site.web.api.espn.com/apis/v2/sports/golf/pga/standings"]
+    errs = []
+    for url in urls:
+        try:
+            j = fetch_json(url)
+        except Exception as e:  # noqa: BLE001
+            errs.append(str(e))
+            continue
+        groups, stack = [], [j]
+        while stack:
+            n = stack.pop()
+            if isinstance(n, dict):
+                if (n.get("standings") or {}).get("entries"):
+                    groups.append(n)
+                stack.extend(n.get("children") or [])
+        if not groups:
+            errs.append(f"{url.split('/')[2]}: no standings in the reply (keys: {', '.join(list(j)[:8])})")
+            continue
+        g = max(groups, key=lambda x: len(x["standings"]["entries"]))
+        rows, cols = [], {}
+        for e in g["standings"]["entries"]:
+            a = e.get("athlete") or e.get("team") or {}
+            stats = {}
+            for st in e.get("stats") or []:
+                nm = st.get("name") or st.get("type")
+                if not nm:
+                    continue
+                cols.setdefault(nm, {"name": nm, "abbr": st.get("abbreviation") or st.get("shortDisplayName") or nm,
+                                     "label": st.get("displayName") or st.get("description") or nm})
+                stats[nm] = [st.get("value"), st.get("displayValue")]
+            rows.append({"name": a.get("displayName", ""), "flag": (a.get("flag") or {}).get("href", ""), "s": stats})
+        season = (j.get("seasons") or [{}])[0].get("year") or (g.get("season") or {}).get("year")
+        note(f"PGA season standings: {len(rows)} players, {g.get('name', '')}; stats {', '.join(cols)}")
+        return {"name": g.get("name") or j.get("name") or "", "season": season, "cols": list(cols.values()), "rows": rows}
+    raise RuntimeError("; ".join(errs) or "nothing found")
 
 
 REDDIT_PER_RUN = 8   # Reddit limits anonymous readers; refresh a few teams per run
