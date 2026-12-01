@@ -883,12 +883,31 @@ def pga_winners():
     return out
 
 
+def pga_shape(n, depth=0):
+    """A short outline of a JSON reply, for the build log when parsing fails."""
+    if depth > 4:
+        return f"[{len(n)}]" if isinstance(n, list) else "…"
+    if isinstance(n, list):
+        return f"[{len(n)}× {pga_shape(n[0], depth + 1) if n else ''}]"
+    if isinstance(n, dict):
+        parts = []
+        for k, v in list(n.items())[:10]:
+            if isinstance(v, (dict, list)):
+                parts.append(f"{k}:{pga_shape(v, depth + 1)}")
+            else:
+                parts.append(f"{k}={str(v)[:25]}")
+        return "{" + ", ".join(parts) + "}"
+    return str(n)[:25]
+
+
 def pga_standings():
     """The FedEx Cup season standings from ESPN: every player with the stats
     ESPN gives (points, events, wins, top 10s, earnings and so on), kept as
     ESPN labels them so the page can show whatever columns there are."""
-    urls = ["https://site.api.espn.com/apis/v2/sports/golf/pga/standings",
-            "https://site.web.api.espn.com/apis/v2/sports/golf/pga/standings"]
+    yr = dt.datetime.utcnow().year
+    base = "https://site.api.espn.com/apis/v2/sports/golf/pga/standings"
+    web = "https://site.web.api.espn.com/apis/v2/sports/golf/pga/standings"
+    urls = [base, f"{base}?season={yr}", f"{web}?season={yr}&type=0", f"{base}?level=0", f"{base}?season={yr + 1}"]
     errs = []
     for url in urls:
         try:
@@ -904,7 +923,7 @@ def pga_standings():
                     groups.append(n)
                 stack.extend(n.get("children") or [])
         if not groups:
-            errs.append(f"{url.split('/')[2]}: no standings in the reply (keys: {', '.join(list(j)[:8])})")
+            errs.append(f"{url.split('/', 3)[3]}: no entries; shape {pga_shape(j)}")
             continue
         g = max(groups, key=lambda x: len(x["standings"]["entries"]))
         rows, cols = [], {}
