@@ -485,6 +485,8 @@ a.sb-link:focus-visible { outline: 2px solid var(--accent, currentColor); outlin
 .pga-season table.data { min-width: 420px; }
 .pga-season table.data td:first-child { white-space: normal; }
 .pga-season table.data tr.done td { color: var(--muted); }
+.pga-season table.data tr.done td .pga-win { color: var(--ink); }
+.pga-win { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .sb-golf th { white-space: nowrap; }
 .sb-st.pga-season { max-width: 720px; }
 .pga-season table.data th:first-child { width: 55%; }

@@ -796,6 +796,75 @@ def reddit_for(sub):
     return out[:20]
 
 
+# ---------------------------------------------------------------- PGA Tour
+
+ESPN_PGA = "https://site.api.espn.com/apis/site/v2/sports/golf/pga/scoreboard"
+
+
+def pga_winner(ev):
+    """The winner of a finished ESPN golf event: the player marked as winner,
+    else the one ESPN lists first (a playoff winner is listed first too)."""
+    comp = (ev.get("competitions") or [{}])[0]
+    st = ((comp.get("status") or ev.get("status") or {}).get("type") or {})
+    if st.get("state") != "post":
+        return None
+    cs = comp.get("competitors") or []
+    if not cs:
+        return None
+    w = next((c for c in cs if c.get("winner") is True), None) or min(cs, key=lambda c: c.get("order") or 999)
+    a = w.get("athlete") or {}
+    name = a.get("displayName") or (w.get("team") or {}).get("displayName") or ""
+    # Team events (the Zurich Classic) list both players.
+    if not name and w.get("roster"):
+        name = " / ".join((r.get("athlete") or r).get("displayName", "") for r in w["roster"])
+    if not name:
+        return None
+    return {"name": name, "score": str(w.get("score") or ""), "flag": (a.get("flag") or {}).get("href", "")}
+
+
+def pga_winners():
+    """Winners of this PGA Tour season's finished tournaments, for the schedule
+    on the Scoreboard tab. Finished winners carry over from the published copy,
+    so each run only asks ESPN about tournaments that ended since."""
+    prev = {}
+    if SITE_URL:
+        try:
+            prev = fetch_json(f"{SITE_URL}/data/pga.json").get("winners", {})
+        except Exception:  # noqa: BLE001
+            prev = {}
+    cal = (fetch_json(ESPN_PGA).get("leagues") or [{}])[0].get("calendar") or []
+    now = dt.datetime.utcnow()
+    winners, found, missing = dict(prev), 0, []
+    for e in cal:
+        eid = str(e.get("id", ""))
+        try:
+            end = dt.datetime.fromisoformat(e["endDate"].replace("Z", "+00:00")).replace(tzinfo=None)
+        except Exception:  # noqa: BLE001
+            continue
+        if not eid or eid in winners or now < end + dt.timedelta(hours=20):
+            continue
+        w = None
+        # Ask for the event itself; failing that, the scoreboard for its last day.
+        for url in (f"{ESPN_PGA}?event={eid}", f"{ESPN_PGA}?dates={end:%Y%m%d}"):
+            try:
+                evs = fetch_json(url).get("events") or []
+            except Exception:  # noqa: BLE001
+                continue
+            ev = next((x for x in evs if str(x.get("id")) == eid), None)
+            if ev and (w := pga_winner(ev)):
+                break
+            time.sleep(0.3)
+        if w:
+            winners[eid] = w
+            found += 1
+        else:
+            missing.append(e.get("label", eid))
+        time.sleep(0.3)
+    note(f"PGA winners: {found} new, {len(winners)} in all"
+         + (f"; none yet for {', '.join(missing)}" if missing else ""), "warning" if missing else "notice")
+    return {"winners": winners}
+
+
 REDDIT_PER_RUN = 8   # Reddit limits anonymous readers; refresh a few teams per run
 
 
@@ -1234,6 +1303,22 @@ def main():
         manifest["socials"] = True
     except Exception as e:  # noqa: BLE001
         note(f"socials failed: {e}", "warning")
+
+    # PGA Tour winners for the golf schedule, every run (only new ones are fetched).
+    try:
+        data = pga_winners()
+        with open(os.path.join(OUT, "pga.json"), "w") as f:
+            json.dump(data, f, separators=(",", ":"), ensure_ascii=False)
+        manifest["pga"] = True
+    except Exception as e:  # noqa: BLE001
+        note(f"PGA winners failed: {e}", "warning")
+        if SITE_URL:
+            try:
+                with open(os.path.join(OUT, "pga.json"), "w") as f:
+                    json.dump(fetch_json(f"{SITE_URL}/data/pga.json"), f)
+                manifest["pga"] = True
+            except Exception:  # noqa: BLE001
+                pass
 
     # Goalie game logs: one download per goalie covers all seasons that need it.
     pending = 0

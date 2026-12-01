@@ -2794,9 +2794,12 @@ function pgaSeason() {
     cols: [
       { k: "t", l: "Tournament", num: false, nosort: true, v: r => r.e.label, f: v => esc(v) },
       { k: "d", l: "Dates", num: false, nosort: true, v: r => r.e.startDate, f: (v, r) => `${esc(day(r.s))} to ${esc(day(r.f))}` },
-      { k: "s", l: "", num: false, nosort: true, v: r => "", f: (v, r) => {
+      { k: "s", l: "Winner", num: false, nosort: true, v: r => "", f: (v, r) => {
         if (r.now) return `<span class="chip live">This week</span>`;
-        if (r.done) return `<span class="tag">Done</span>`;
+        if (r.done) {
+          const w = SB.pgaWin?.[r.e.id];
+          return w ? `<span class="pga-win">${w.flag ? `<img class="sb-logo" src="${esc(w.flag)}" alt="" loading="lazy">` : ""}${esc(w.name)}${w.score ? ` <span class="tag">${esc(w.score)}</span>` : ""}</span>` : `<span class="tag">Done</span>`;
+        }
         const days = Math.round((Date.parse(r.e.startDate.slice(0, 10)) - Date.parse(localISO(new Date()))) / 864e5);
         return `<span class="tag">${r.next ? "Next · " : ""}${days <= 0 ? "Today" : days === 1 ? "Tomorrow" : `in ${days} days`}</span>`;
       } },
@@ -3014,7 +3017,14 @@ V.scoreboard = async () => {
       html += `<h4>${d === today ? "Today, " : d === yest ? "Yesterday, " : ""}${esc(dayFmt.format(dateOnly(d)))}</h4><div class="sb-grid">${byDay[d].map(e => sbGame(e, k)).join("")}</div>`;
     }
   }
-  if (lg === "pga") html += pgaSeason();
+  if (lg === "pga") {
+    // Winners come from the site's own data (the builder asks ESPN once per tournament).
+    if (!SB.pgaWin && S.manifest?.pga) {
+      try { SB.pgaWin = (await getJSON(`data/pga.json?v=${encodeURIComponent(S.manifest.generated)}`)).winners || {}; }
+      catch (e) { SB.pgaWin = null; }
+    }
+    html += pgaSeason();
+  }
   else if (lg !== "all") {
     const year = stData?.seasons?.[0]?.year, label = SB_LEAGUES.find(l => l[0] === lg)[1];
     html += `<h3 class="sb-st-head">${esc(label)} standings</h3>`;
