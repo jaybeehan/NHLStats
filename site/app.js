@@ -2776,17 +2776,24 @@ function pgaStandings() {
   const st = SB.pga?.standings;
   let html = `<h3 class="sb-st-head">${esc(st?.season || new Date().getFullYear())} FedEx Cup standings</h3>`;
   if (!st?.rows?.length) return html + `<p class="empty">The season standings aren't available yet.</p>`;
-  const rankCol = st.cols.find(c => /^rank$|^position$|^pos$/i.test(c.name));
-  const ptsCol = st.cols.find(c => /point/i.test(c.name));
   const num = (r, n) => { const v = r.s[n]; if (!v) return null; return v[0] ?? (isNaN(parseFloat(v[1])) ? null : parseFloat(String(v[1]).replace(/[$,]/g, ""))); };
-  const rows = st.rows.map((r, i) => ({ ...r, pos: rankCol ? num(r, rankCol.name) ?? i + 1 : i + 1 }));
-  const all = ui("pga-st-all", false);
+  // ESPN gives about 40 stats; these are the ones a season table needs.
+  const want = [["cupPoints", "Points", "FedEx Cup points"], ["tournamentsPlayed", "Events", "Tournaments played"], ["wins", "Wins"],
+    ["topTenFinishes", "Top 10", "Top 10 finishes"], ["cutsMade", "Cuts", "Cuts made"], ["scoringAverage", "Avg", "Scoring average"],
+    ["officialAmount", "Earnings", "Official money"]];
+  const have = new Set(st.cols.map(c => c.name));
+  const rows = st.rows.filter(r => (num(r, "tournamentsPlayed") ?? 1) > 0)
+    .sort((a, b) => (num(b, "cupPoints") ?? 0) - (num(a, "cupPoints") ?? 0));
+  rows.forEach((r, i) => { const p = num(r, "cupPoints"); r.pos = i && p === num(rows[i - 1], "cupPoints") ? rows[i - 1].pos : i + 1; });
+  const all = ui("pga-st-all", "");
+  const money = v => v == null ? "" : "$" + Math.round(v).toLocaleString("en-CA");
   const cols = [
     { k: "name", l: "Player", num: false, v: r => r.pos,
       f: (v, r) => `<span class="teamcell"><span class="sb-pos">${esc(r.pos)}</span>${r.flag ? `<img class="sb-logo" src="${esc(r.flag)}" alt="" loading="lazy">` : ""}${esc(r.name)}</span>` },
-    ...st.cols.filter(c => c !== rankCol).map(c => ({ k: `s-${c.name}`, l: c.abbr, title: c.label, v: r => num(r, c.name), f: (v, r) => esc(r.s[c.name]?.[1] ?? "") })),
+    ...want.filter(([n]) => have.has(n)).map(([n, l, title]) => ({ k: `s-${n}`, l, title, v: r => num(r, n),
+      f: (v, r) => n === "officialAmount" ? esc(money(v)) : n === "scoringAverage" && v != null ? esc(v.toFixed(2)) : esc(r.s[n]?.[1] ?? "") })),
   ];
-  html += `<p class="tag">${esc(st.name || "")}${st.name ? ". " : ""}Updated with the site's data, about once an hour.</p>`;
+  html += `<p class="tag">Updated with the site's data, about once an hour.</p>`;
   html += `<div class="sb-st pga-st" style="--n:${cols.length - 1}">` + table({ id: "pga-standings", rows, cols, sort: { k: "name", dir: "asc" }, limit: all ? 0 : 50 }) + `</div>`;
   if (rows.length > 50) html += `<p><button type="button" class="btn" data-ui="pga-st-all" data-val="${all ? "" : "1"}">${all ? "Show top 50" : `Show all ${rows.length}`}</button></p>`;
   return html;

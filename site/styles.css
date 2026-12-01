@@ -504,6 +504,7 @@ a.sb-link:focus-visible { outline: 2px solid var(--accent, currentColor); outlin
 }
 .sb-st.pga-st { max-width: 900px; }
 .pga-st table.data th:first-child { width: 220px; }
+.pga-st table.data th:last-child { width: 110px; }
 
 /* ------------------------------------------------------------ glance board */
 .gl { --gw: var(--good); --gl: var(--bad); --go: #C9A66B; --gf: color-mix(in srgb, var(--muted) 45%, transparent);

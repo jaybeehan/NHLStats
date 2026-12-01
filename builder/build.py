@@ -939,11 +939,20 @@ def pga_standings():
             or max(tables, key=lambda t: len(t["standings"]))
         entries = fed["standings"]
         names, looked, cols, rows = dict(prev_names), 0, {}, []
+
+        def pts(e):
+            for rec in e.get("records") or [{"stats": e.get("stats") or []}]:
+                for st in rec.get("stats") or []:
+                    if st.get("name") == "cupPoints":
+                        return st.get("value") or 0
+            return 0
+        # Leaders first, so any names not yet looked up are far down the list.
+        entries = sorted(entries, key=pts, reverse=True)
         for e in entries:
             ref = (e.get("athlete") or {}).get("$ref", "")
             m = re.search(r"/athletes/(\d+)", ref)
             aid = m.group(1) if m else ""
-            if aid and aid not in names and looked < 250:
+            if aid and aid not in names and looked < 700:
                 try:
                     a = fetch_json(https(ref))
                     names[aid] = {"name": a.get("displayName", ""), "flag": (a.get("flag") or {}).get("href", "")}
