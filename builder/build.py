@@ -1167,8 +1167,11 @@ def box_score(gid):
 
 def box_scores(seasons, prev_manifest):
     """Copy the published box score files and add newly finished games.
-    Returns {season: [months]} for the manifest."""
+    Returns ({season: [months]} for the manifest, number of the current
+    season's games around now that are not yet final with a box score)."""
     budget, fails, added, months_by, failed = BOX_BUDGET, 0, 0, {}, []
+    active = 0
+    now = dt.datetime.now(dt.timezone.utc)
     for season in seasons:  # current season first, so new games come first
         try:
             with open(os.path.join(season_dir(season), "schedule.json")) as f:
@@ -1203,11 +1206,30 @@ def box_scores(seasons, prev_manifest):
             if games:
                 save(season, f"box-{month}", {"games": games})
                 kept.append(month)
+        if season == seasons[0]:
+            # Games that started in the last 8 hours or start in the next 10,
+            # and aren't official yet with a box score: keep the follow-ups going.
+            done = set()
+            for month in kept:
+                try:
+                    with open(os.path.join(season_dir(season), f"box-{month}.json")) as f:
+                        done |= {k for k, v in json.load(f)["games"].items() if v.get("state") == "OFF"}
+                except Exception:  # noqa: BLE001
+                    pass
+            for r in sched["games"]:
+                try:
+                    start = dt.datetime.fromisoformat(str(r[ix["start"]]).replace("Z", "+00:00"))
+                except ValueError:
+                    continue
+                if -dt.timedelta(hours=8) <= start - now <= dt.timedelta(hours=10) and str(r[ix["id"]]) not in done:
+                    active += 1
         months_by[season] = sorted(kept)
     note(f"box scores: added {added} games" + ("; more next run (download limit reached)" if budget <= 0 else ""))
     if failed:
         note(f"box scores: {len(failed)} games failed, retried next run: " + "; ".join(failed[:5]), "warning")
-    return months_by
+    if active:
+        note(f"box scores: {active} games tonight not final yet; follow-up runs continue")
+    return months_by, active
 
 
 # -------------------------------------------------------------- persistence
@@ -1449,8 +1471,10 @@ def main():
         pending = refresh_goalies(cur, manifest) or 0
 
     # Box scores for every finished game, filed by month.
+    active = 0
     try:
-        for season, months in box_scores(seasons, prev_manifest).items():
+        box_months, active = box_scores(seasons, prev_manifest)
+        for season, months in box_months.items():
             entry = next((x for x in manifest["seasons"] if x["code"] == season), None)
             if entry is not None:
                 entry["box"] = months
@@ -1460,6 +1484,7 @@ def main():
     # Games still waiting on MoneyPuck: the workflow schedules a follow-up run.
     manifest["goaliePending"] = pending
     set_output("pending", pending)
+    set_output("active", active)
 
     for entry in manifest["seasons"]:
         entry["complete"] = set(files) <= set(entry["files"])
