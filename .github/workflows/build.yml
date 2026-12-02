@@ -31,6 +31,7 @@ jobs:
     timeout-minutes: 40
     outputs:
       pending: ${{ steps.data.outputs.pending }}
+      active: ${{ steps.data.outputs.active }}
     steps:
       - uses: actions/checkout@v5
 
@@ -63,14 +64,15 @@ jobs:
       - id: deployment
         uses: actions/deploy-pages@v4
 
-  # GitHub runs the schedule hours late, and MoneyPuck posts goalie games hours
-  # after the NHL does. While any finished game is still waiting on MoneyPuck,
-  # check again in about 20 minutes instead of waiting for the next scheduled
-  # run. Stops once caught up, after 8 follow-ups in a row, or if another run
-  # is already queued.
+  # GitHub runs the schedule only a few times a day (about 8 hours apart), and
+  # MoneyPuck posts goalie games hours after the NHL does. So while there are
+  # games tonight (started in the last 8 hours or starting in the next 10) that
+  # aren't final with a box score yet, or finished games still waiting on
+  # MoneyPuck, check again in about 20 minutes. Stops once caught up, after 48
+  # follow-ups in a row, or if another run is already queued.
   followup:
     needs: [build, deploy]
-    if: ${{ needs.build.outputs.pending != '' && needs.build.outputs.pending != '0' && fromJSON(inputs.chain || '0') < 8 }}
+    if: ${{ ((needs.build.outputs.pending != '' && needs.build.outputs.pending != '0') || (needs.build.outputs.active != '' && needs.build.outputs.active != '0')) && fromJSON(inputs.chain || '0') < 48 }}
     runs-on: ubuntu-latest
     permissions:
       actions: write
