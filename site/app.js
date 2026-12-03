@@ -2639,6 +2639,7 @@ async function loadScoreboard(keys = SB_LEAGUES.map(l => l[0])) {
   SB.busy = true;
   const now = new Date(), ymd = d => localISO(d).replace(/-/g, "");
   const days = [new Date(now.getTime() - 864e5), now];
+  const failed = [];
   try {
     await Promise.all(SB_LEAGUES.filter(l => keys.includes(l[0])).map(async ([k, , path]) => {
       const base = `https://site.api.espn.com/apis/site/v2/sports/${path}/scoreboard`;
@@ -2647,15 +2648,19 @@ async function loadScoreboard(keys = SB_LEAGUES.map(l => l[0])) {
         // NFL: every day of the week, Wednesday to Tuesday (the feed won't take a range)
         : k === "nfl" ? Array.from({ length: 7 }, (_, i) => `${base}?dates=${ymd(new Date(w0.getTime() + i * 864e5 + 6 * 36e5))}`)
         : days.map(d => `${base}?dates=${ymd(d)}`);
-      const feeds = await Promise.all(urls.map(u => fetch(u, { cache: "no-store" }).then(r => r.ok ? r.json() : { events: [] }).catch(() => ({ events: [] }))));
+      // A feed that fails comes back as null, so it can be told apart from an empty day.
+      const feeds = await Promise.all(urls.map(u => fetch(u, { cache: "no-store" }).then(r => r.ok ? r.json() : null).catch(() => null)));
+      // Every feed failed: keep what was there and leave the time unset so the next look tries again.
+      if (feeds.every(f => !f)) { failed.push(k); return; }
       const seen = new Set();
-      SB.data[k] = feeds.flatMap(f => f.events || []).filter(e => !seen.has(e.id) && seen.add(e.id));
-      if (k === "nfl") SB.nflWeek = feeds.map(f => f.week?.number).filter(Boolean).pop();
+      SB.data[k] = feeds.flatMap(f => f?.events || []).filter(e => !seen.has(e.id) && seen.add(e.id));
+      if (k === "nfl") SB.nflWeek = feeds.map(f => f?.week?.number).filter(Boolean).pop();
       if (k === "pga") SB.cal.pga = feeds[0]?.leagues?.[0]?.calendar || SB.cal.pga || [];
       if (k === "mlb") await loadMlbPks(days);
       SB.at[k] = new Date();
     }));
-    SB.err = "";
+    const names = failed.map(k => SB_LEAGUES.find(l => l[0] === k)[1]);
+    SB.err = names.length ? `Couldn't reach ESPN for ${names.join(", ")} just now; tap Refresh to try again.` : "";
   } catch (e) {
     SB.err = "Couldn't reach the scores just now.";
   }
@@ -2827,7 +2832,9 @@ function pgaStandings() {
 }
 // The PGA Tour season schedule, from the calendar in ESPN's scoreboard feed.
 function pgaSeason() {
-  const cal = (SB.cal.pga || []).slice().sort((a, b) => a.startDate.localeCompare(b.startDate));
+  // Live from ESPN; failing that, the copy the builder saved in pga.json.
+  const live = SB.cal.pga?.length ? SB.cal.pga : SB.pga?.calendar || [];
+  const cal = live.slice().sort((a, b) => a.startDate.localeCompare(b.startDate));
   const year = cal[0] ? new Date(cal[0].endDate).getFullYear() : new Date().getFullYear();
   let html = `<h3 class="sb-st-head">${esc(year)} schedule</h3>`;
   if (!cal.length) return html + `<p class="empty">Couldn't load the schedule just now.</p>`;
