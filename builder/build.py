@@ -868,7 +868,9 @@ def pga_winners():
         time.sleep(0.3)
     note(f"PGA winners: {found} new, {len(winners)} in all"
          + (f"; none yet for {', '.join(missing)}" if missing else ""), "warning" if missing else "notice")
-    out = {"winners": winners}
+    # The season's calendar too, so the schedule still shows if the page can't reach ESPN.
+    out = {"winners": winners,
+           "calendar": [{k: e[k] for k in ("id", "label", "startDate", "endDate") if k in e} for e in cal]}
     try:
         out["standings"], out["names"] = pga_standings()
     except Exception as e:  # noqa: BLE001
