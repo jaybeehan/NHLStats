@@ -691,9 +691,24 @@ function renderHero() {
     const live = g.live ? ` <span class="chip live">Live ${g.as ?? ""}-${g.hs ?? ""}</span>` : "";
     return `<div class="gamecard"><div class="k">${k}</div><div class="v">${vs} ${esc(team(opp).nick)}${live}</div><div class="d">${dayFmt.format(g.dateObj)}, ${timeFmt.format(g.dateObj)}</div></div>`;
   };
-  $("#hero").innerHTML = `
+  setHTML($("#hero"), `
     <div><h1>${esc(t.nick)}</h1><div class="record">${record || "&nbsp;"}</div><div class="sub">${sub}</div></div>
-    <div class="games-strip">${card("Last game", last)}${card("Next game", next)}</div>`;
+    <div class="games-strip">${card("Last game", last)}${card("Next game", next)}</div>`);
+}
+
+/* Redraw a section only if its content changed, and keep the sideways scroll
+   of its tables (and the page position) so live updates don't jump around. */
+const lastHTML = new WeakMap();
+function setHTML(el, html) {
+  if (lastHTML.get(el) === html) return;
+  const sel = ".tbl-wrap, .box-scroll, .subtabs";
+  const xs = [...el.querySelectorAll(sel)].map(n => n.scrollLeft);
+  const y = window.scrollY;
+  el.innerHTML = html;
+  lastHTML.set(el, html);
+  if (el.id === "view") restoreBoxes();
+  [...el.querySelectorAll(sel)].forEach((n, i) => { if (xs[i]) n.scrollLeft = xs[i]; });
+  if (window.scrollY !== y) window.scrollTo(window.scrollX, y);
 }
 
 // ---------------------------------------------------------------- views
@@ -1407,12 +1422,15 @@ V.schedule = async () => {
 const ESPN_CODES = { LA: "LAK", NJ: "NJD", SJ: "SJS", TB: "TBL", UTAH: "UTA", MON: "MTL", WAS: "WSH" };
 const liveDetail = {};   // game id -> "12:34 - 2nd", "End of 1st", ...
 let scoresAt = null, scoresBusy = false, scoresErr = "";
+let scoresTried = 0, scoresFails = 0, changedLast = 0;   // last attempt (ms), failures in a row
 
 async function refreshScores(quiet = false) {
   const cur = S.manifest.current;
   const sched = S.data[cur]?.schedule;
   if (!sched || scoresBusy) return;
-  scoresBusy = true; scoresErr = "";
+  scoresBusy = true; scoresTried = Date.now();
+  const before = scoresErr;
+  scoresErr = "";
   if (!quiet) render();
   try {
     const ymd = d => localISO(d).replace(/-/g, "");
@@ -1424,6 +1442,7 @@ async function refreshScores(quiet = false) {
     const ix = Object.fromEntries(sched.cols.map((c, i) => [c, i]));
     const list = sched.games || sched.rows;
     let changed = 0;
+    changedLast = 0;
     const newlyFinal = [];
     addedLive = 0;
     for (const ev of feeds.flatMap(f => f.events || [])) {
@@ -1436,6 +1455,7 @@ async function refreshScores(quiet = false) {
       const row = list.find(r => r[ix.away] === away && r[ix.home] === home && Math.abs(new Date(r[ix.start]).getTime() - start) < 12 * 36e5);
       if (!row) continue;
       const st = ev.status?.type || {};
+      const snap = JSON.stringify([row[ix.state], row[ix.as], row[ix.hs], liveDetail[row[ix.id]]]);
       const as = Number(side("away")?.score), hs = Number(side("home")?.score);
       if (st.completed) {
         const per = ev.status.period || 3;
@@ -1449,17 +1469,21 @@ async function refreshScores(quiet = false) {
         liveDetail[row[ix.id]] = st.shortDetail || st.detail || "";
       } else continue;
       changed++;
+      if (JSON.stringify([row[ix.state], row[ix.as], row[ix.hs], liveDetail[row[ix.id]]]) !== snap) changedLast++;
     }
     for (const k in memo) if (k.includes(String(cur))) delete memo[k];
     if (newlyFinal.length) addedLive = applyLiveFinals(cur, newlyFinal.map(r => Object.fromEntries(sched.cols.map((c, i) => [c, r[i]]))));
-    scoresAt = new Date();
+    scoresAt = new Date(); scoresFails = 0;
     if (!changed) scoresErr = "No games have started yet today.";
     else scoresErr = "";
   } catch (e) {
     console.error(e);
+    scoresFails++;
     scoresErr = "Couldn't reach the live scores just now. Try again in a minute.";
   }
   scoresBusy = false;
+  // Quiet background checks only redraw when something actually moved.
+  if (quiet && !changedLast && scoresErr === before && !addedLive) return;
   if (S.view === "recent" || (addedLive && LIVE_VIEWS.has(S.view) && S.season === cur)) render();
 }
 
@@ -1526,7 +1550,10 @@ function gamesInPlay() {
 }
 function autoScores() {
   if (!(S.view === "recent" || LIVE_VIEWS.has(S.view)) || S.season !== S.manifest.current || document.hidden || scoresBusy) return;
-  if (scoresAt && Date.now() - scoresAt.getTime() < 25e3) return;
+  // Every attempt counts, good or bad, so a failing feed can't trigger a
+  // redraw loop; after failures, wait longer (1, 2, 4... up to 5 minutes).
+  const wait = scoresFails ? Math.min(3e5, 3e4 * 2 ** (scoresFails - 1)) : 25e3;
+  if (Date.now() - scoresTried < wait) return;
   if (gamesInPlay()) refreshScores(true);
 }
 setInterval(autoScores, 30e3)?.unref?.();  // unref: lets the Node test harness exit
@@ -3182,8 +3209,7 @@ async function render() {
     html = `<p class="note">Something went wrong drawing this section: ${esc(e.message)}</p>`;
   }
   if (token !== renderToken) return;
-  $("#view").innerHTML = subTabs() + html;
-  restoreBoxes();
+  setHTML($("#view"), subTabs() + html);
   const cur = document.querySelector(".tabs a[aria-current]");
   if (cur) cur.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
