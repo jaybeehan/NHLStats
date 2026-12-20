@@ -271,6 +271,14 @@ def nhl_week(schedule):
     return n
 
 
+def season_filter(season):
+    """One regular season, written exactly the way NHL.com's stats pages write
+    it. The API rejects "seasonId=X and gameTypeId=2" (Unsupported request) and
+    the reversed seasonId>= / seasonId<= order."""
+    return {"factCayenneExp": "gamesPlayed>=1",
+            "cayenneExp": f"gameTypeId=2 and seasonId<={season} and seasonId>={season}"}
+
+
 def stats_all(endpoint, params, sort, page=100):
     """Every row from an NHL stats API endpoint. The API ignores limit=-1 and
     returns at most 100 rows, so walk through it a page at a time. `sort` is a
@@ -279,7 +287,10 @@ def stats_all(endpoint, params, sort, page=100):
     spec = json.dumps([{"property": p, "direction": d} for p, d in sort], separators=(",", ":"))
     out, total = [], None
     while total is None or len(out) < total:
-        q = urllib.parse.urlencode({**params, "limit": page, "start": len(out), "sort": spec})
+        # Since Dec 17 2026 the API only accepts queries shaped like NHL.com's
+        # own stats pages (same params, same order); anything else is a 400.
+        q = urllib.parse.urlencode({"isAggregate": "false", "isGame": "false", "sort": spec,
+                                    "start": len(out), "limit": page, **params})
         resp = fetch_json(STATS + endpoint + "?" + q)
         data = resp.get("data", [])
         total = resp.get("total", len(out) + len(data))
@@ -294,7 +305,7 @@ def stats_all(endpoint, params, sort, page=100):
 def nhl_skaters(season):
     """Every skater's season totals, with NHL player IDs (used for links)."""
     data = stats_all("skater/summary",
-                     {"cayenneExp": f"seasonId={season} and gameTypeId=2"},
+                     season_filter(season),
                      [("points", "DESC"), ("goals", "DESC"), ("playerId", "ASC")])
     cols = ["id", "name", "teams", "pos", "gp", "g", "a", "p", "pm", "pim", "ppp", "shots", "toi"]
     rows = []
@@ -320,7 +331,7 @@ TEAM_SUMMARY = {
 def nhl_team_summary(season, name_to_code):
     """Special teams, shots and faceoffs for every team (NHL stats API)."""
     data = stats_all("team/summary",
-                     {"cayenneExp": f"seasonId={season} and gameTypeId=2"},
+                     season_filter(season),
                      [("teamId", "ASC")])
     cols = ["team"] + list(TEAM_SUMMARY)
     rows, unknown = [], []
